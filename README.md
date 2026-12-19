@@ -86,6 +86,9 @@ denied: parameter 'commit' does not match '[0-9a-f]{7,40}'
 app-server-gate serve policy.toml --port 8791
 ```
 
+To accept calls only from your own network, add `--host 0.0.0.0 --allow-net 192.168.1.0/24 --allow-net 127.0.0.0/8`:
+any other address gets 403 before its token is looked at.
+
 ```bash
 curl -s http://127.0.0.1:8791/v1/allowed -H "Authorization: Bearer $TOKEN"
 curl -s http://127.0.0.1:8791/v1/run -H "Authorization: Bearer $TOKEN" \

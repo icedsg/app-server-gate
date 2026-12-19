@@ -10,6 +10,7 @@ Put it behind TLS or keep it on a private network: the gate itself speaks plain 
 from __future__ import annotations
 
 import json
+import ipaddress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from .gate import Gate
@@ -18,9 +19,24 @@ MAX_BODY = 64 * 1024
 HTTP_STATUS = {"denied": 403, "busy": 409, "limit": 429}
 
 
-def make_handler(gate: Gate):
+def make_handler(gate: Gate, allow_nets: tuple = ()):
+    """`allow_nets`: ipaddress networks a client must be in (empty = any client the socket accepts)."""
     class Handler(BaseHTTPRequestHandler):
         server_version = "app-server-gate"
+
+        def parse_request(self):
+            if not super().parse_request():
+                return False
+            if allow_nets:
+                try:
+                    client = ipaddress.ip_address(self.client_address[0])
+                    client = getattr(client, "ipv4_mapped", None) or client
+                except ValueError:
+                    client = None
+                if client is None or not any(client in net for net in allow_nets):
+                    self._send(403, {"error": "this address may not use the gate"})
+                    return False
+            return True
 
         def log_message(self, *args):   # the audit log is the record; no access log on stderr
             pass
@@ -72,5 +88,6 @@ def make_handler(gate: Gate):
     return Handler
 
 
-def serve(gate: Gate, host: str = "127.0.0.1", port: int = 8791) -> ThreadingHTTPServer:
-    return ThreadingHTTPServer((host, port), make_handler(gate))
+def serve(gate: Gate, host: str = "127.0.0.1", port: int = 8791, allow_nets: tuple = ()) -> ThreadingHTTPServer:
+    nets = tuple(ipaddress.ip_network(n) if isinstance(n, str) else n for n in allow_nets)
+    return ThreadingHTTPServer((host, port), make_handler(gate, nets))

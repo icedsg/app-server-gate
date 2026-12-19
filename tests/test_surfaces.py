@@ -93,3 +93,19 @@ def test_http_api(api):
     statuses = [a["status"] for a in audit(tmp_path)]
     assert statuses.count("denied") == 2 and "done" in statuses
     assert not any(c[2][0] == "rm" for c in runner.calls)
+
+
+def test_allow_net_refuses_other_addresses_before_anything_else(tmp_path):
+    runner = FakeRunner()
+    gate = Gate(parse(doc(tmp_path)), runner, sleep=lambda s: None)
+    for nets, want in ((("10.9.9.0/24",), 403), (("127.0.0.0/8", "10.9.9.0/24"), 200)):
+        httpd = serve(gate, "127.0.0.1", 0, nets)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{httpd.server_address[1]}/healthz", timeout=10) as r:
+                code = r.status
+        except urllib.error.HTTPError as e:
+            code = e.code
+        httpd.shutdown()
+        assert code == want
+    assert not runner.calls

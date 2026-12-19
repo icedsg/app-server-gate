@@ -37,6 +37,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("params", nargs="*", metavar="name=value")
     p = sub.add_parser("serve", help="serve the HTTP API")
     p.add_argument("policy"), p.add_argument("--host", default="127.0.0.1"), p.add_argument("--port", type=int, default=8791)
+    p.add_argument("--allow-net", action="append", default=[], metavar="CIDR",
+                   help="only clients in this network may call (repeatable), e.g. 192.168.1.0/24")
     sub.add_parser("token", help="make a new token and print it once with its sha256 for the policy")
     args = ap.parse_args(argv)
 
@@ -79,7 +81,11 @@ def main(argv: list[str] | None = None) -> int:
         result = gate.run(os.environ.get("APP_SERVER_GATE_TOKEN", ""), args.project, args.action, _params(args.params))
         print(json.dumps(result, indent=2))
         return 0 if result["ok"] else 1
-    httpd = serve(gate, args.host, args.port)
+    try:
+        httpd = serve(gate, args.host, args.port, tuple(args.allow_net))
+    except ValueError as e:
+        print(f"--allow-net: {e}", file=sys.stderr)
+        return 2
     print(f"app-server-gate on http://{args.host}:{httpd.server_address[1]} (audit: {policy.audit_log})", flush=True)
     try:
         httpd.serve_forever()
