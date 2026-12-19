@@ -28,10 +28,21 @@ class Gate:
     def run(self, token: str, project: str, action: str, params: dict[str, str] | None = None) -> dict:
         """Run a named action for the agent that owns `token`. Always returns a result; `status` is one of
         denied, busy, limit, done, failed, rolled_back, rollback_failed."""
-        rid = uuid.uuid4().hex[:12]
         agent = self.policy.agent_for_token(token or "")
         if agent is None:
-            return self._end(rid, "?", project, action, params, "denied", "unknown token")
+            return self._end(uuid.uuid4().hex[:12], "?", project, action, params, "denied", "unknown token")
+        return self._run(agent, project, action, params)
+
+    def run_as(self, agent_name: str, project: str, action: str, params: dict[str, str] | None = None) -> dict:
+        """The same as `run` for a caller your own service has already identified (it has its own sign-in and
+        only needs the allowlist): the agent is named, not looked up by token. Never pass a name the agent chose."""
+        agent = self.policy.agents.get(agent_name)
+        if agent is None:
+            return self._end(uuid.uuid4().hex[:12], "?", project, action, params, "denied", "unknown agent")
+        return self._run(agent, project, action, params)
+
+    def _run(self, agent: Agent, project: str, action: str, params: dict[str, str] | None) -> dict:
+        rid = uuid.uuid4().hex[:12]
         if not isinstance(params, (dict, type(None))):
             return self._end(rid, agent.name, project, action, None, "denied", "params must be a table of strings")
         first = self.policy.authorize(agent, project, action, params, builtins={"previous": "0"})
@@ -85,8 +96,14 @@ class Gate:
     def allowed(self, token: str) -> dict | None:
         """What this token may do: {project: {action: [parameter names]}}; None for an unknown token."""
         agent = self.policy.agent_for_token(token or "")
-        if agent is None:
-            return None
+        return None if agent is None else self._allowed(agent)
+
+    def allowed_as(self, agent_name: str) -> dict | None:
+        """`allowed` for an agent your own service has already identified; None for an unknown name."""
+        agent = self.policy.agents.get(agent_name)
+        return None if agent is None else self._allowed(agent)
+
+    def _allowed(self, agent: Agent) -> dict:
         return {p: {a: sorted(self.policy.projects[p].actions[a].params) for a in actions}
                 for p, actions in self.policy.allowed_actions(agent).items()}
 

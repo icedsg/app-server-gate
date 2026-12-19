@@ -95,7 +95,7 @@ class Policy:
         digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
         found = None
         for agent in self.agents.values():
-            if hmac.compare_digest(agent.token_sha256, digest):
+            if agent.token_sha256 and hmac.compare_digest(agent.token_sha256, digest):
                 found = agent
         return found
 
@@ -173,7 +173,7 @@ def parse(doc: dict, base: Path | None = None) -> Policy:
     agents = {n: _agent(n, a, projects) for n, a in _table(doc.get("agents", {}), "agents").items()}
     seen: dict[str, str] = {}
     for a in agents.values():
-        if a.token_sha256 in seen:
+        if a.token_sha256 and a.token_sha256 in seen:
             raise PolicyError(f"agents {seen[a.token_sha256]} and {a.name} share one token")
         seen[a.token_sha256] = a.name
     audit = str(gate.get("audit_log", "audit.jsonl"))
@@ -275,8 +275,8 @@ def _agent(name: str, a: object, projects: dict[str, Project]) -> Agent:
     where = f"agents.{name}"
     a = _table(a, where)
     _only(a, {"token_sha256", "allow", "daily_limit"}, f"[{where}]")
-    digest = a.get("token_sha256")
-    if not isinstance(digest, str) or not SHA256.fullmatch(digest):
+    digest = a.get("token_sha256", "")   # left out: the agent has no token and exists only for Gate.run_as
+    if not isinstance(digest, str) or (digest and not SHA256.fullmatch(digest)):
         raise PolicyError(f"{where}.token_sha256 must be the sha256 of the agent's token (64 hex characters)")
     allow = {}
     for project, actions in _table(a.get("allow", {}), f"{where}.allow").items():

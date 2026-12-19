@@ -180,3 +180,18 @@ def test_a_wrong_policy_does_not_load(tmp_path, change, why):
     change(d)
     with pytest.raises(PolicyError, match=why):
         parse(d)
+
+
+def test_run_as_is_for_a_service_that_already_knows_the_agent(tmp_path):
+    d = doc(tmp_path)
+    name = next(iter(d["agents"]))
+    d["agents"]["embedded"] = {"allow": {"shop": ["status"]}}      # no token: reachable only through run_as
+    r = FakeRunner()
+    g = Gate(parse(d), r, sleep=lambda s: None)
+    assert g.run_as("embedded", "shop", "status")["status"] == "done"
+    assert g.run_as("embedded", "shop", "ship", {"commit": "abc1234"})["status"] == "denied"
+    assert g.run_as("nobody", "shop", "status")["reason"] == "unknown agent"
+    assert g.run("", "shop", "status")["reason"] == "unknown token"   # an empty token never matches a tokenless agent
+    assert g.allowed_as("embedded") == {"shop": {"status": []}}
+    assert g.allowed_as("nobody") is None
+    assert g.run_as(name, "shop", "status")["status"] == "done"

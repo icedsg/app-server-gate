@@ -167,6 +167,12 @@ result = gate.run(token, "shop", "ship", {"commit": "0123abc"})
 
 `Gate.run` never raises for a refused or failed request; it returns the result table above.
 
+If your own service already signs agents in, skip the tokens: leave `token_sha256` out of an agent and call
+`gate.run_as("builder", "shop", "ship", {...})` and `gate.allowed_as("builder")` with the name your service
+established. Never pass a name the agent supplied.
+
+To reach hosts your own way (your own ssh options, a jump host), pass a `Runner` subclass as `Gate(policy, runner)`.
+
 ## Develop
 
 ```bash
