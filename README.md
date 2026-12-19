@@ -1,5 +1,181 @@
 # app-server-gate
 
-Let AI agents run a short list of named server actions (deploy, restart, load) and deny everything else.
+**Let AI agents deploy, restart and run chores on your servers, without giving them a shell.**
 
-Full documentation is being written.
+An agent that can finish its own work is useful. An agent with SSH access is a risk: one wrong command, or one
+prompt injection in a web page it read, and it can do anything the key can do.
+
+app-server-gate sits between the agent and the server. You write a short policy file that lists **named actions**
+(`ship`, `restart`, `publish`...) with their exact steps. The agent can call those actions by name, with parameters
+you pattern-check. **Everything else is denied**, because there is no way to ask for anything else.
+
+```
+agent ──"ship shop, commit=0123abc"──▶ app-server-gate ──fixed steps──▶ server
+                                        │  is this agent allowed this action?
+                                        │  does every parameter match its pattern?
+                                        │  one change per project at a time, daily limit
+                                        │  health check, rollback on failure
+                                        └▶ audit log (every request, denied ones too)
+```
+
+- **Allowlist, not blocklist.** There is no "dangerous command" list to outsmart: the agent never sends a command.
+- **No shell.** Steps are argument lists. A parameter fills one `{placeholder}` inside one argument and can never
+  become a second argument, an option or shell syntax.
+- **Guard rails built in.** Per-project lock, per-agent daily limit, health check, automatic rollback, secret
+  masking, JSON audit log.
+- **Small and boring.** Python 3.11+, standard library only, about 600 lines you can read in one sitting.
+
+The database half of the same idea is [db-server-gate](https://github.com/icedsg/db-server-gate): named SQL
+statement kinds on named tables and columns.
+
+## Install
+
+```bash
+pip install git+https://github.com/icedsg/app-server-gate
+```
+
+## Quick start
+
+**1. Write a policy.** Start from [examples/policy.toml](examples/policy.toml):
+
+```toml
+[projects.shop]
+cwd = "/srv/shop"
+version = ["git", "rev-parse", "HEAD"]
+health = { url = "https://shop.example.com/healthz" }
+
+[projects.shop.actions.ship]
+params = { commit = "[0-9a-f]{7,40}" }
+steps = [
+  ["git", "fetch", "--quiet", "origin"],
+  ["git", "merge-base", "--is-ancestor", "{commit}", "origin/main"],
+  ["git", "checkout", "--quiet", "--detach", "{commit}"],
+  ["pm2", "restart", "shop"],
+]
+rollback = [["git", "checkout", "--quiet", "--detach", "{previous}"], ["pm2", "restart", "shop"]]
+check_health = true
+
+[agents.builder]
+token_sha256 = "…"            # from: app-server-gate token
+daily_limit = 10
+allow = { shop = ["ship"] }
+```
+
+**2. Check it, and see exactly what a request would run** (nothing is executed):
+
+```console
+$ app-server-gate check policy.toml
+policy ok: 1 agent(s), 1 project(s)
+  builder, 10 changing actions a day
+    shop (local): ship
+
+$ app-server-gate explain policy.toml builder shop ship commit=0123abc
+allowed: on host local, in /srv/shop, these steps would run in order:
+  git fetch --quiet origin
+  git merge-base --is-ancestor 0123abc origin/main
+  git checkout --quiet --detach 0123abc
+  pm2 restart shop
+
+$ app-server-gate explain policy.toml builder shop ship "commit=0123abc; rm -rf /"
+denied: parameter 'commit' does not match '[0-9a-f]{7,40}'
+```
+
+**3. Serve it** and give the agent its token:
+
+```bash
+app-server-gate serve policy.toml --port 8791
+```
+
+```bash
+curl -s http://127.0.0.1:8791/v1/allowed -H "Authorization: Bearer $TOKEN"
+curl -s http://127.0.0.1:8791/v1/run -H "Authorization: Bearer $TOKEN" \
+     -d '{"project": "shop", "action": "ship", "params": {"commit": "0123abc"}}'
+```
+
+```json
+{"id": "5f0c1d2e3a4b", "status": "done", "ok": true, "reason": "all steps ran", "output": "…"}
+```
+
+Tell the agent, in its instructions, that these two calls are how it ships. `GET /v1/allowed` returns what its
+token may do, so it can discover its own actions.
+
+## The policy file
+
+One TOML file. Unknown keys are an error, so a typo never silently widens anything.
+
+| Table | Key | Meaning |
+|---|---|---|
+| `[gate]` | `audit_log` | Path of the JSON-lines audit log (default `audit.jsonl` beside the policy) |
+| | `redact` | Regular expressions masked as `[redacted]` in all output and audit lines |
+| | `output_limit` | Characters of step output returned to the agent (default 4000, the tail is kept) |
+| `[hosts.NAME]` | `ssh` | Argument list that reaches the host, e.g. `["ssh", "deploy@web1.example.com"]`. `local` always exists |
+| `[projects.NAME]` | `host`, `cwd` | Where the steps run. `cwd` is fixed, never a parameter |
+| | `version` | Command that prints the deployed version; its output is `{previous}` in rollbacks |
+| | `health` | `{ url = … }` (fetched by the gate) or `{ command = […] }` (run on the host); `expect`, `retries`, `wait_s`, `timeout_s` |
+| `[projects.NAME.actions.NAME]` | `steps` | List of argument lists, run in order; the first non-zero exit stops the action |
+| | `params` | `name = "pattern"`. The whole value must match. Values may not start with `-`, hold control characters or exceed 256 characters |
+| | `rollback` | Steps run when a step or the health check fails |
+| | `check_health` | Run the project's health check after the steps |
+| | `changes` | `false` marks a read-only action: no lock, not counted against the daily limit |
+| | `timeout_s` | Per step (default 300) |
+| `[agents.NAME]` | `token_sha256` | SHA-256 of the agent's token. The gate never stores tokens |
+| | `allow` | `{ project = ["action", …] }`. No wildcards: each action is named |
+| | `daily_limit` | Changing actions per UTC day (0 = no limit). Survives restarts |
+
+Rules the loader enforces: the program of a step (`argv[0]`) can never come from a parameter; every placeholder
+must be a declared parameter; two agents cannot share a token; an action can only be granted if it exists.
+
+## What a result looks like
+
+| `status` | Meaning | HTTP |
+|---|---|---|
+| `done` | All steps ran, health check passed | 200 |
+| `failed` | A step failed and the action has no rollback | 200 |
+| `rolled_back` | A step or the health check failed; the rollback steps ran | 200 |
+| `rollback_failed` | The rollback failed too, or the previous version was unknown: a person should look | 200 |
+| `denied` | Not in the policy, or a parameter did not match. Nothing ran | 403 |
+| `busy` | Another changing action is running on that project | 409 |
+| `limit` | The agent used up its daily limit | 429 |
+
+## What it protects against, and what it does not
+
+**It does:**
+- stop an agent (or whoever stole its token, or whatever injected its prompt) from running anything but the named
+  actions, on anything but the named projects;
+- stop parameter tricks: shell metacharacters, option injection (`--upload-pack=…`), newlines, oversized values;
+- keep two changes from running on one project at once, and cap how many changes an agent makes in a day;
+- undo a bad deploy by itself and tell you when it could not;
+- leave a record of every request.
+
+**It does not:**
+- make your steps safe. If an action runs `npm ci` on a commit the agent chose, the agent chooses the code that
+  runs. Constrain *what* can be shipped in the steps themselves (the example only accepts commits already on
+  `origin/main`, so a review on the way to `main` stays in force).
+- protect the machine it runs on. Run the gate where agents cannot read its files, give its SSH key only the rights
+  the actions need, and keep agents away from the audit log.
+- speak TLS. Bind it to localhost or a private network, or put a TLS proxy in front.
+- replace patterns you did not write tightly. `params = { path = ".*" }` is a hole you made yourself.
+
+## Use it from Python
+
+```python
+from app_server_gate import Gate, load
+
+gate = Gate(load("policy.toml"))
+result = gate.run(token, "shop", "ship", {"commit": "0123abc"})
+```
+
+`Gate.run` never raises for a refused or failed request; it returns the result table above.
+
+## Develop
+
+```bash
+git clone https://github.com/icedsg/app-server-gate && cd app-server-gate
+pip install -e ".[dev]" && pytest
+```
+
+The tests cover the deny-by-default rules, injection attempts, rollback paths, the lock, the limit and the HTTP API.
+
+## License
+
+MIT

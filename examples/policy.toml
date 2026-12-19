@@ -1,0 +1,66 @@
+# app-server-gate example policy. Everything not written here is denied.
+# Check it:    app-server-gate check examples/policy.toml
+# Dry run:     app-server-gate explain examples/policy.toml builder shop ship commit=0123abc
+
+[gate]
+audit_log = "audit.jsonl"                       # one JSON line per request, denied ones too
+redact = ["(?i)(password|secret|token)=\\S+"]   # masked in every output and audit line
+output_limit = 4000
+
+# Where projects live. "local" (the gate's own machine) always exists.
+[hosts.web1]
+ssh = ["ssh", "-o", "BatchMode=yes", "deploy@web1.example.com"]
+
+# --- a project: fixed steps, written by you ---------------------------------------------------------------------------
+[projects.shop]
+host = "web1"
+cwd = "/srv/shop"
+version = ["git", "rev-parse", "HEAD"]          # lets a failed action roll back to {previous}
+health = { url = "https://shop.example.com/healthz", expect = 200, retries = 5, wait_s = 2 }
+
+[projects.shop.actions.ship]
+params = { commit = "[0-9a-f]{7,40}" }          # the only thing the agent chooses, and it must match
+steps = [
+  ["git", "fetch", "--quiet", "origin"],
+  ["git", "merge-base", "--is-ancestor", "{commit}", "origin/main"],   # only commits already on main
+  ["git", "checkout", "--quiet", "--detach", "{commit}"],
+  ["npm", "ci", "--omit=dev"],
+  ["pm2", "restart", "shop"],
+]
+rollback = [
+  ["git", "checkout", "--quiet", "--detach", "{previous}"],
+  ["npm", "ci", "--omit=dev"],
+  ["pm2", "restart", "shop"],
+]
+check_health = true
+timeout_s = 600
+
+[projects.shop.actions.restart]
+steps = [["pm2", "restart", "shop"]]
+check_health = true
+
+[projects.shop.actions.status]
+steps = [["pm2", "describe", "shop"]]
+changes = false                                 # read-only: no lock, not counted against the daily limit
+
+[projects.shop.actions.logs]
+params = { lines = "[1-9][0-9]{0,2}" }
+steps = [["pm2", "logs", "shop", "--nostream", "--lines", "{lines}"]]
+changes = false
+
+[projects.blog]
+cwd = "/srv/blog"
+[projects.blog.actions.publish]
+params = { slug = "[a-z0-9][a-z0-9-]{0,80}" }
+steps = [["python3", "scripts/publish.py", "--slug", "{slug}"]]
+
+# --- agents: a token hash and the actions each may call ------------------------------------------------------------------
+# Make a token:  app-server-gate token      (this example hash is the token "change-me")
+[agents.builder]
+token_sha256 = "e2186dbdb1bb4193608605e84f33208765b5693b55edd4f730a719a100eeea6f"
+daily_limit = 10
+allow = { shop = ["ship", "status", "logs"] }   # may ship, may not restart on its own
+
+[agents.writer]
+token_sha256 = "1120a7777584b4eb06cb3b101d25a39b9eac32a0b8ee7a6fb2864d6ca8a7f4cd"
+allow = { blog = ["publish"], shop = ["status"] }
