@@ -124,9 +124,37 @@ One TOML file. Unknown keys are an error, so a typo never silently widens anythi
 | `[agents.NAME]` | `token_sha256` | SHA-256 of the agent's token. The gate never stores tokens |
 | | `allow` | `{ project = ["action", …] }`. No wildcards: each action is named |
 | | `daily_limit` | Changing actions per UTC day (0 = no limit). Survives restarts |
+| | `admin` | `true`: may replace this policy (`PUT /v1/policy`) and read the audit (`GET /v1/audit`). Needs a token |
 
 Rules the loader enforces: the program of a step (`argv[0]`) can never come from a parameter; every placeholder
 must be a declared parameter; two agents cannot share a token; an action can only be granted if it exists.
+
+## Changing the policy without a restart (admins)
+
+Mark the agents (or people) who look after the gate with `admin = true`. With their token they can replace the
+whole policy file over the API, and read the audit log, without a shell on the gate's machine:
+
+```bash
+curl -s -X PUT http://127.0.0.1:8791/v1/policy -H "Authorization: Bearer $ADMIN_TOKEN" --data-binary @policy.toml
+curl -s "http://127.0.0.1:8791/v1/audit?since=2026-01-31&status=denied,failed&limit=200" -H "Authorization: Bearer $ADMIN_TOKEN"
+```
+
+- The new file goes through exactly the checks of `app-server-gate check`. A file that does not load is refused
+  (`invalid`, HTTP 400) and nothing changes.
+- It may not move `[gate].audit_log` (that stays the operator's choice on the machine), and it must keep the caller
+  as an admin with the same token, so nobody locks themselves out by mistake.
+- The old file is kept beside the new one as `<name>.<UTC time>.bak`, the new one is written in one atomic rename,
+  and the running gate serves it at once. An action already running finishes under the policy it started with.
+- Every push is an audit row (`project` `_gate`, `action` `policy_put`, status `policy_changed` or `unchanged`, the
+  old and new sha256 and which agents, projects and hosts changed). Refused pushes and refused audit reads are audit
+  rows too.
+- `GET /v1/audit` returns `{"count": N, "rows": [...]}`, oldest first: `since` is a UTC date or time
+  (`2026-01-31`, `2026-01-31T14:05:00Z`), `status` one status or several joined by commas, `limit` the newest N
+  matching rows (default 500, at most 5000).
+- The service user must be able to write the policy file and its folder. Non-admin tokens get 403 on both routes.
+
+**An admin can write any step**, so an admin token is worth as much as a shell as the gate's service user. Give it
+only to whoever you would give that shell, and keep the number of admins small.
 
 ## What a result looks like
 
@@ -139,6 +167,8 @@ must be a declared parameter; two agents cannot share a token; an action can onl
 | `denied` | Not in the policy, or a parameter did not match. Nothing ran | 403 |
 | `busy` | Another changing action is running on that project | 409 |
 | `limit` | The agent used up its daily limit | 429 |
+| `policy_changed` / `unchanged` | An admin's policy push went live / was the file already in use | 200 |
+| `invalid` | An admin's policy push or audit query was refused for the reason given. Nothing changed | 400 |
 
 ## What it protects against, and what it does not
 
@@ -183,7 +213,8 @@ git clone https://github.com/icedsg/app-server-gate && cd app-server-gate
 pip install -e ".[dev]" && pytest
 ```
 
-The tests cover the deny-by-default rules, injection attempts, rollback paths, the lock, the limit and the HTTP API.
+The tests cover the deny-by-default rules, injection attempts, rollback paths, the lock, the limit, admin policy
+pushes and audit reads, and the HTTP API.
 
 ## License
 

@@ -56,7 +56,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"policy ok: {len(policy.agents)} agent(s), {len(policy.projects)} project(s)")
         for agent in policy.agents.values():
             limit = f", {agent.daily_limit} changing actions a day" if agent.daily_limit else ""
-            print(f"  {agent.name}{limit}")
+            admin = " (admin: may replace this policy and read the audit)" if agent.admin else ""
+            print(f"  {agent.name}{limit}{admin}")
             for project, actions in policy.allowed_actions(agent).items():
                 print(f"    {project} ({policy.projects[project].host}): {', '.join(actions)}")
             if not agent.allow:

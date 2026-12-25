@@ -6,6 +6,7 @@ an argument after its value matched the pattern the operator gave for it.
 """
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import hmac
 import re
@@ -72,6 +73,7 @@ class Agent:
     token_sha256: str
     allow: dict[str, frozenset[str]]   # project -> action names
     daily_limit: int = 0               # changing actions per UTC day; 0 = no limit
+    admin: bool = False                # may replace the policy (PUT /v1/policy) and read the audit (GET /v1/audit)
 
 
 @dataclass(frozen=True)
@@ -89,6 +91,7 @@ class Policy:
     audit_log: str = "audit.jsonl"
     redact: tuple[re.Pattern[str], ...] = ()
     output_limit: int = 4000
+    path: str = ""                     # the file it was loaded from ("" = built in code); a policy push rewrites it
 
     def agent_for_token(self, token: str) -> Agent | None:
         """The agent this bearer token belongs to. Compares hashes in constant time; never stores tokens."""
@@ -152,11 +155,17 @@ def fill(step: tuple[str, ...], values: dict[str, str]) -> tuple[str, ...]:
 # --- loading ----------------------------------------------------------------------------------------------------------
 def load(path: str | Path) -> Policy:
     path = Path(path)
+    return parse_text(path.read_text(encoding="utf-8"), path)
+
+
+def parse_text(text: str, path: str | Path) -> Policy:
+    """A policy from TOML text that is (or will be) the file at `path`: the same checks as `load`."""
+    path = Path(path)
     try:
-        doc = tomllib.loads(path.read_text(encoding="utf-8"))
+        doc = tomllib.loads(text)
     except tomllib.TOMLDecodeError as e:
-        raise PolicyError(f"{path}: not valid TOML: {e}") from e
-    return parse(doc, base=path.parent)
+        raise PolicyError(f"{path.name}: not valid TOML: {e}") from e
+    return dataclasses.replace(parse(doc, base=path.parent), path=str(path))
 
 
 def parse(doc: dict, base: Path | None = None) -> Policy:
@@ -274,7 +283,7 @@ def _agent(name: str, a: object, projects: dict[str, Project]) -> Agent:
     _name(name, "agent")
     where = f"agents.{name}"
     a = _table(a, where)
-    _only(a, {"token_sha256", "allow", "daily_limit"}, f"[{where}]")
+    _only(a, {"token_sha256", "allow", "daily_limit", "admin"}, f"[{where}]")
     digest = a.get("token_sha256", "")   # left out: the agent has no token and exists only for Gate.run_as
     if not isinstance(digest, str) or (digest and not SHA256.fullmatch(digest)):
         raise PolicyError(f"{where}.token_sha256 must be the sha256 of the agent's token (64 hex characters)")
@@ -291,7 +300,10 @@ def _agent(name: str, a: object, projects: dict[str, Project]) -> Agent:
     limit = a.get("daily_limit", 0)
     if not isinstance(limit, int) or isinstance(limit, bool) or limit < 0:
         raise PolicyError(f"{where}.daily_limit must be a whole number, 0 or more")
-    return Agent(name, digest, allow, limit)
+    admin = _flag(a.get("admin", False), f"{where}.admin")
+    if admin and not digest:
+        raise PolicyError(f"{where}.admin needs a token_sha256 (an admin signs in with its own token)")
+    return Agent(name, digest, allow, limit, admin)
 
 
 def _table(raw: object, where: str) -> dict:
