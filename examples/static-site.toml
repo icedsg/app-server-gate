@@ -1,0 +1,39 @@
+# app-server-gate example: a static site built from main and switched over atomically, with a one-step rollback.
+# Check it:    app-server-gate check examples/static-site.toml
+# Dry run:     app-server-gate explain examples/static-site.toml publisher docs ship commit=0123abc
+
+[gate]
+audit_log = "audit.jsonl"
+
+[hosts.web1]
+ssh = ["ssh", "-o", "BatchMode=yes", "deploy@web1.example.com"]
+
+# The web server serves /srv/docs/current, a symlink to one build folder. A release is a new folder plus a new link.
+[projects.docs]
+host = "web1"
+cwd = "/srv/docs"
+version = ["readlink", "current"]               # the folder live before the run: {previous}
+health = { url = "https://docs.example.com/", expect = 200, retries = 3, wait_s = 2 }
+
+[projects.docs.actions.ship]
+params = { commit = "[0-9a-f]{7,40}" }
+steps = [
+  ["git", "-C", "repo", "fetch", "--quiet", "origin"],
+  ["git", "-C", "repo", "merge-base", "--is-ancestor", "{commit}", "origin/main"],   # reviewed commits only
+  ["git", "-C", "repo", "worktree", "add", "--force", "--detach", "../builds/{commit}", "{commit}"],
+  ["npm", "--prefix", "builds/{commit}", "ci"],
+  ["npm", "--prefix", "builds/{commit}", "run", "build"],
+  ["ln", "-sfn", "builds/{commit}/dist", "current"],
+]
+rollback = [["ln", "-sfn", "{previous}", "current"]]
+check_health = true
+timeout_s = 900
+
+[projects.docs.actions.live]
+steps = [["readlink", "current"]]
+changes = false
+
+[agents.publisher]
+token_sha256 = "e2186dbdb1bb4193608605e84f33208765b5693b55edd4f730a719a100eeea6f"   # the token "change-me"
+daily_limit = 20
+allow = { docs = ["ship", "live"] }

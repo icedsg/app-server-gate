@@ -4,4 +4,4 @@ from .policy import Decision, Policy, PolicyError, load, parse, parse_text
 from .runner import Runner, StepResult
 
 __all__ = ["Gate", "Policy", "PolicyError", "Decision", "Runner", "StepResult", "load", "parse", "parse_text"]
-__version__ = "0.2.0"
+__version__ = "0.3.0"

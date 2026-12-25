@@ -1,0 +1,53 @@
+# app-server-gate example: services in Docker Compose, images pinned by tag, read-only looks for a second agent.
+# Check it:    app-server-gate check examples/compose.toml
+# Dry run:     app-server-gate explain examples/compose.toml deployer api ship tag=1.4.2
+
+[gate]
+audit_log = "audit.jsonl"
+redact = ["(?i)(password|secret|token)=\\S+"]
+
+[hosts.app1]
+ssh = ["ssh", "-o", "BatchMode=yes", "deploy@app1.example.com"]
+
+# compose.yaml reads the image tag from .env (API_TAG=...); `pin-tag` is your own small script that rewrites that one line.
+[projects.api]
+host = "app1"
+cwd = "/srv/api"
+version = ["./pin-tag", "--show"]
+health = { command = ["curl", "-fsS", "http://127.0.0.1:8080/healthz"], retries = 10, wait_s = 3 }
+
+[projects.api.actions.ship]
+params = { tag = "[0-9]+\\.[0-9]+\\.[0-9]+" }    # release tags only, never "latest" or a branch
+steps = [
+  ["./pin-tag", "{tag}"],
+  ["docker", "compose", "pull", "--quiet", "api"],
+  ["docker", "compose", "up", "--detach", "--no-deps", "api"],
+]
+rollback = [
+  ["./pin-tag", "{previous}"],
+  ["docker", "compose", "up", "--detach", "--no-deps", "api"],
+]
+check_health = true
+timeout_s = 600
+
+[projects.api.actions.restart]
+steps = [["docker", "compose", "restart", "api"]]
+check_health = true
+
+[projects.api.actions.ps]
+steps = [["docker", "compose", "ps", "--format", "json"]]
+changes = false
+
+[projects.api.actions.logs]
+params = { lines = "[1-9][0-9]{0,2}" }
+steps = [["docker", "compose", "logs", "--no-color", "--tail", "{lines}", "api"]]
+changes = false
+
+[agents.deployer]
+token_sha256 = "e2186dbdb1bb4193608605e84f33208765b5693b55edd4f730a719a100eeea6f"   # the token "change-me"
+daily_limit = 10
+allow = { api = ["ship", "restart", "ps", "logs"] }
+
+[agents.oncall]
+token_sha256 = "1120a7777584b4eb06cb3b101d25a39b9eac32a0b8ee7a6fb2864d6ca8a7f4cd"   # the token "change-me-too"
+allow = { api = ["ps", "logs"] }                 # may look, may not change anything

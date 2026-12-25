@@ -102,6 +102,32 @@ curl -s http://127.0.0.1:8791/v1/run -H "Authorization: Bearer $TOKEN" \
 Tell the agent, in its instructions, that these two calls are how it ships. `GET /v1/allowed` returns what its
 token may do, so it can discover its own actions.
 
+## Use it from an MCP client
+
+If the agent's client speaks the Model Context Protocol, give it the gate as two tools instead of curl calls:
+`allowed` (what its token may do) and `run` (one named action). `app-server-gate mcp` is a small stdio server that
+calls a running gate's HTTP API; it never loads a policy or runs a step itself, so the agent's machine holds no
+policy, SSH key or audit log. Add it to the client's MCP settings (see [examples/mcp.json](examples/mcp.json)):
+
+```json
+{
+  "mcpServers": {
+    "app-server-gate": {
+      "command": "app-server-gate",
+      "args": ["mcp", "--url", "http://10.0.0.5:8791"],
+      "env": { "APP_SERVER_GATE_TOKEN": "the agent's token" }
+    }
+  }
+}
+```
+
+A refused or failed action comes back as a tool error with the gate's result table as its text, so the agent
+sees the reason (`denied: parameter 'commit' does not match ...`) and can correct itself.
+
+More example policies: [examples/static-site.toml](examples/static-site.toml) (build a reviewed commit into its
+own folder, switch a symlink, roll back by switching it back) and [examples/compose.toml](examples/compose.toml)
+(Docker Compose services pinned to release tags, plus a look-only agent).
+
 ## The policy file
 
 One TOML file. Unknown keys are an error, so a typo never silently widens anything.
@@ -214,7 +240,7 @@ pip install -e ".[dev]" && pytest
 ```
 
 The tests cover the deny-by-default rules, injection attempts, rollback paths, the lock, the limit, admin policy
-pushes and audit reads, and the HTTP API.
+pushes and audit reads, the HTTP API, the MCP server and every example policy.
 
 ## License
 

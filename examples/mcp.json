@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "app-server-gate": {
+      "command": "app-server-gate",
+      "args": ["mcp", "--url", "http://10.0.0.5:8791"],
+      "env": { "APP_SERVER_GATE_TOKEN": "the agent's token" }
+    }
+  }
+}
